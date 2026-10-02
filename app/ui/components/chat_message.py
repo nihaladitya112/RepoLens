@@ -7,7 +7,9 @@ def render_chat_message(message: ChatMessage):
         st.markdown(message.content)
         
         if message.citations:
-            with st.expander("Sources & Citations"):
-                for citation in message.citations:
+            with st.expander(f"📚 Sources & Citations ({len(message.citations)})"):
+                for i, citation in enumerate(message.citations):
+                    st.markdown(f"**[{i+1}]**")
                     render_citation(citation)
-                    st.divider()
+                    if i < len(message.citations) - 1:
+                        st.divider()

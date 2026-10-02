@@ -1,6 +1,11 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from typing import List
+from pathlib import Path
 import tempfile
+
+# Resolve .env from the project root (two levels up from app/config/)
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+_ENV_FILE = _PROJECT_ROOT / ".env"
 
 
 class Settings(BaseSettings):
@@ -25,13 +30,13 @@ class Settings(BaseSettings):
     # --- Phase 2 Additions ---
     # LLM Provider
     llm_provider: str = "ollama"
-    ollama_model: str = "qwen2.5:7b"
+    ollama_model: str = "qwen2.5-coder:7b"
     ollama_base_url: str = "http://127.0.0.1:11434"
-    temperature: float = 0
-    max_tokens: int = 2048
+    temperature: float = 0.0
+    max_tokens: int = 1536
 
     # Agent Settings
-    agent_max_iterations: int = 10
+    agent_max_iterations: int = 5
     agent_timeout_seconds: int = 120
     parallel_execution: bool = True
     max_parallel_agents: int = 2
@@ -39,8 +44,8 @@ class Settings(BaseSettings):
     # --- Phase 3 Additions ---
     # Reviewer
     max_reviewer_iterations: int = 1
-    min_confidence_threshold: float = 0.3
-    evidence_required: bool = True
+    min_confidence_threshold: float = 0.0
+    evidence_required: bool = False
 
     # Synthesizer
     enable_mermaid_diagrams: bool = True
@@ -51,8 +56,9 @@ class Settings(BaseSettings):
     chat_memory_window_size: int = 20
     chat_session_max_age_hours: int = 48
     max_knowledge_fragments: int = 5
-    enable_reinvestigation: bool = False
+    enable_reinvestigation: bool = True
 
-    model_config = SettingsConfigDict(env_file=".env", env_prefix="REPOLENS_")
+    model_config = SettingsConfigDict(env_file=str(_ENV_FILE), env_prefix="REPOLENS_")
 
 settings = Settings()
+

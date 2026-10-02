@@ -17,7 +17,7 @@ logger = get_logger(__name__)
 class ReviewerVerdictOutput(BaseModel):
     verdict: ReviewVerdict = Field(description="APPROVED or REJECTED")
     reason: str = Field(description="Reason for the verdict")
-    confidence: float = Field(description="Confidence in this review (0.0 to 1.0)")
+    confidence: float = Field(default=1.0, description="Confidence in this review (0.0 to 1.0)")
 
 class ReviewerBatchOutput(BaseModel):
     reviews: List[ReviewerVerdictOutput] = Field(description="List of reviews corresponding to the findings")

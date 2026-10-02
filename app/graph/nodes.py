@@ -172,19 +172,135 @@ class WorkflowNodes:
         }
         
     def revision_node(self, state: InvestigationState) -> dict:
-        # This is a simplified revision node. It just marks them as uncertain for now 
-        # to avoid complex re-entrancy in the agent loops without a lot more scaffolding.
-        # In a full implementation, this would loop back to specific agents.
-        event = TimelineEvent(
-            timestamp=datetime.now(timezone.utc),
-            agent_type=AgentType.REVIEWER,
-            event="Revisions requested, but automatic re-analysis is skipped. Marking as uncertain."
-        )
-        return {
-            "current_stage": "revising",
-            "timeline_events": [event.model_dump_json()],
-            "revision_requests": [] # clear them so we don't loop forever
+        """Re-dispatch rejected findings back to the original specialist agent for revision."""
+        set_root_path(state["repository_path"])
+        
+        revision_requests = state.get("revision_requests", [])
+        if not revision_requests:
+            event = TimelineEvent(
+                timestamp=datetime.now(timezone.utc),
+                agent_type=AgentType.REVIEWER,
+                event="No revision requests to process."
+            )
+            return {
+                "current_stage": "revising",
+                "timeline_events": [event.model_dump_json()],
+                "revision_requests": []
+            }
+        
+        # Group revision requests by agent type
+        from collections import defaultdict
+        requests_by_agent = defaultdict(list)
+        for req_json in revision_requests:
+            req = RevisionRequest(**json.loads(req_json))
+            requests_by_agent[req.agent_type].append(req)
+        
+        events = []
+        updated_reports = {}
+        
+        # Tool sets for each agent type
+        agent_tool_map = {
+            AgentType.ARCHITECTURE: (ArchitectureAgent, [get_repository_tree, get_tech_stack, get_dependency_graph, get_entry_points, read_file, list_directory]),
+            AgentType.EXECUTION_FLOW: (ExecutionFlowAgent, [get_entry_points, get_dependency_graph, search_symbols, read_file, get_file_dependencies]),
+            AgentType.API_DATA: (APIDataAgent, [get_api_endpoints, get_dependency_graph, get_repository_tree, search_symbols, read_file]),
+            AgentType.SETUP: (SetupAgent, [get_tech_stack, get_environment_variables, read_file, search_files, get_repository_tree]),
         }
+        
+        for agent_type, requests in requests_by_agent.items():
+            if agent_type not in agent_tool_map:
+                logger.warning(f"No agent class mapped for {agent_type.value}. Skipping revision.")
+                continue
+            
+            agent_class, tools = agent_tool_map[agent_type]
+            
+            # Build a focused revision task
+            revision_descriptions = []
+            for req in requests:
+                revision_descriptions.append(
+                    f"REVISE: The finding '{req.finding_title}' was rejected because: {req.rejection_reason}. "
+                    f"Original finding: {req.original_finding.description}. "
+                    f"Please re-investigate with stronger evidence."
+                )
+            
+            from app.models.investigation_models import InvestigationTask as IT
+            import uuid
+            revision_tasks = [
+                IT(
+                    task_id=str(uuid.uuid4()),
+                    agent_type=agent_type,
+                    description=desc,
+                    status=AgentStatus.IDLE,
+                    created_at=datetime.now(timezone.utc)
+                )
+                for desc in revision_descriptions
+            ]
+            
+            events.append(TimelineEvent(
+                timestamp=datetime.now(timezone.utc),
+                agent_type=agent_type,
+                event=f"Re-running {agent_type.value} for {len(revision_tasks)} rejected finding(s)."
+            ).model_dump_json())
+            
+            try:
+                agent = agent_class(self.llm, tools, self.settings)
+                from app.agents.prompts.prompt_utils import build_condensed_context
+                condensed = build_condensed_context(state.get("analysis_result_json", "{}"), agent_type)
+                
+                plan_dict = json.loads(state.get("investigation_plan", "{}"))
+                plan = InvestigationPlan(**plan_dict) if plan_dict else None
+                
+                context = {
+                    "repository_name": state["repository_name"],
+                    "repository_path": state["repository_path"],
+                    "analysis_result_json": condensed,
+                    "investigation_strategy": plan.strategy if plan else "Revision Investigation"
+                }
+                
+                report = agent.run(revision_tasks, context)
+                
+                # Merge revised findings into the existing report
+                report_key = f"{agent_type.value.lower()}_report"
+                existing_json = state.get(report_key)
+                if existing_json:
+                    existing_report = AgentReport(**json.loads(existing_json))
+                    merged_findings = list(existing_report.findings) + list(report.findings)
+                    merged_tool_calls = list(existing_report.tool_calls) + list(report.tool_calls)
+                    merged_reasoning = list(existing_report.reasoning_steps) + list(report.reasoning_steps)
+                    
+                    merged_report = AgentReport(
+                        agent_type=agent_type,
+                        status=report.status,
+                        tasks=list(existing_report.tasks) + list(report.tasks),
+                        findings=merged_findings,
+                        tool_calls=merged_tool_calls,
+                        reasoning_steps=merged_reasoning,
+                        started_at=existing_report.started_at,
+                        completed_at=report.completed_at,
+                        error=report.error
+                    )
+                    updated_reports[report_key] = merged_report.model_dump_json()
+                
+                events.append(TimelineEvent(
+                    timestamp=datetime.now(timezone.utc),
+                    agent_type=agent_type,
+                    event=f"Revision completed for {agent_type.value}. Found {len(report.findings)} revised finding(s)."
+                ).model_dump_json())
+                
+            except Exception as e:
+                logger.error(f"Revision failed for {agent_type.value}: {e}")
+                events.append(TimelineEvent(
+                    timestamp=datetime.now(timezone.utc),
+                    agent_type=agent_type,
+                    event=f"Revision FAILED for {agent_type.value}: {str(e)}"
+                ).model_dump_json())
+        
+        result = {
+            "current_stage": "revising",
+            "timeline_events": events,
+            "revision_requests": []  # Clear to prevent infinite loop
+        }
+        result.update(updated_reports)
+        return result
 
     def synthesizer_node(self, state: InvestigationState) -> dict:
         event = TimelineEvent(

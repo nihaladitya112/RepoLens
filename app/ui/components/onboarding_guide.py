@@ -5,10 +5,113 @@ from app.models.onboarding_models import OnboardingGuide, DocumentationGap
 from app.ui.components.evidence_viewer import render_evidence
 from app.ui.components.mermaid_renderer import render_mermaid
 
+def _guide_to_markdown(guide: OnboardingGuide) -> str:
+    """Convert the OnboardingGuide to a downloadable Markdown string."""
+    lines = []
+    lines.append(f"# Onboarding Guide: {guide.repository_overview.name}")
+    lines.append(f"**Role:** {guide.role.value}  ")
+    lines.append(f"**Generated:** {guide.generated_at.strftime('%Y-%m-%d %H:%M:%S UTC')}")
+    lines.append("")
+    
+    # Overview
+    lines.append("## Repository Overview")
+    lines.append(guide.repository_overview.description)
+    lines.append("")
+    lines.append(f"- **Languages:** {', '.join(guide.repository_overview.languages)}")
+    lines.append(f"- **Frameworks:** {', '.join(guide.repository_overview.frameworks)}")
+    lines.append(f"- **Architecture:** {guide.repository_overview.architecture_style}")
+    if guide.repository_overview.database:
+        lines.append(f"- **Database:** {guide.repository_overview.database}")
+    lines.append("")
+    
+    # Architecture
+    lines.append("## Architecture")
+    lines.append(guide.architecture_explanation)
+    if guide.architecture_diagram:
+        lines.append("")
+        lines.append("```mermaid")
+        lines.append(guide.architecture_diagram)
+        lines.append("```")
+    lines.append("")
+    
+    # Folder Guide
+    if guide.folder_guide:
+        lines.append("## Folder Guide")
+        for folder in guide.folder_guide:
+            read_tag = " ⭐ Read First" if folder.read_first else ""
+            lines.append(f"- **`{folder.path}`** ({folder.importance}){read_tag}: {folder.purpose}")
+        lines.append("")
+    
+    # Important Files
+    if guide.important_files:
+        lines.append("## Important Files")
+        for f in sorted(guide.important_files, key=lambda x: x.rank):
+            lines.append(f"{f.rank}. **`{f.file_path}`** — {f.purpose} ({f.why_it_matters})")
+        lines.append("")
+    
+    # Execution Flows
+    if guide.execution_flows:
+        lines.append("## Execution Flows")
+        for flow in guide.execution_flows:
+            lines.append(f"### {flow.name}")
+            for i, step in enumerate(flow.steps):
+                lines.append(f"{i+1}. **{step.get('step', step.get('component', 'Step'))}**: {step.get('detail', step.get('description', ''))}")
+            lines.append("")
+    
+    # API Explorer
+    if guide.api_explorer:
+        lines.append("## API Endpoints")
+        lines.append("| Method | Path | Purpose | Handler |")
+        lines.append("|--------|------|---------|---------|")
+        for api in guide.api_explorer:
+            lines.append(f"| {api.method} | {api.path} | {api.purpose} | `{api.handler_function}` |")
+        lines.append("")
+    
+    # Reading Roadmap
+    if guide.reading_order:
+        lines.append("## Reading Roadmap")
+        for day in sorted(guide.reading_order, key=lambda x: x.day):
+            lines.append(f"### Day {day.day}: {day.theme}")
+            lines.append("**Topics:** " + ", ".join(day.topics))
+            lines.append("**Files:** " + ", ".join(f"`{f}`" for f in day.files))
+            lines.append("")
+    
+    # Setup Guide
+    lines.append("## Setup Guide")
+    if guide.setup_guide.installation_steps:
+        lines.append("### Installation")
+        for step in guide.setup_guide.installation_steps:
+            lines.append(f"- {step}")
+        lines.append("")
+    if guide.setup_guide.run_commands:
+        lines.append("### Run Commands")
+        for cmd in guide.setup_guide.run_commands:
+            lines.append(f"```bash\n{cmd.get('command', str(cmd))}\n```")
+        lines.append("")
+    
+    # Documentation Gaps
+    if guide.documentation_gaps:
+        lines.append("## Documentation Gaps")
+        for gap in guide.documentation_gaps:
+            lines.append(f"- **{gap.gap_type}** ({gap.severity}): {gap.description}")
+        lines.append("")
+    
+    return "\n".join(lines)
+
+
 def render_onboarding_guide(guide: OnboardingGuide):
     st.title("📘 Interactive Onboarding Guide")
     st.markdown(f"**Generated for:** {guide.role.value}")
     st.markdown(f"**Last updated:** {guide.generated_at.strftime('%Y-%m-%d %H:%M:%S')}")
+    
+    # Export button
+    md_content = _guide_to_markdown(guide)
+    st.download_button(
+        label="📥 Download as Markdown",
+        data=md_content,
+        file_name=f"onboarding_guide_{guide.repository_overview.name}.md",
+        mime="text/markdown"
+    )
     st.divider()
 
     # Sidebar Navigation within Onboarding Guide

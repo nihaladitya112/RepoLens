@@ -86,3 +86,57 @@ Approved Findings:
 
 Extract installation steps, required environment variables, run commands, and testing commands.
 """
+
+# --- Combined Prompt Builders (reduces 6 LLM calls → 3) ---
+
+def build_overview_and_architecture_prompt(findings: str, analysis_data: str, role: str) -> str:
+    priority = ROLE_PRIORITIES.get(role, ["architecture", "setup"])
+    return f"""
+Generate BOTH the Repository Overview AND Architecture Overview for a {role}.
+
+Focus areas for this role: {priority}
+
+Analysis Data:
+{analysis_data}
+
+Approved Findings:
+{findings}
+
+Part 1 - Overview: Extract the core purpose of the application ("What does this actually do?"), identify the languages, frameworks, architecture style, and any database or testing framework.
+
+Part 2 - Architecture: Explain the high-level architecture. If applicable, generate a valid Mermaid graph flowchart (TB or LR) showing the components and data flow.
+"""
+
+def build_navigation_prompt(findings: str, analysis_data: str, role: str) -> str:
+    priority = ROLE_PRIORITIES.get(role, ["src", "app"])
+    return f"""
+Generate BOTH the Folder Guide AND Reading Order for a {role}.
+
+Focus areas for this role: {priority}
+
+Repository Tree (top level):
+{analysis_data}
+
+Approved Findings:
+{findings}
+
+Part 1 - Folder Guide: List the purpose and importance of key folders, and rank the top 5 most important files for this role.
+
+Part 2 - Reading Order: Create a day-by-day roadmap of what they should learn on Day 1, Day 2, etc. Link topics to specific files or folders.
+"""
+
+def build_execution_and_setup_prompt(findings: str, analysis_data: str, role: str) -> str:
+    return f"""
+Generate BOTH the Execution Flows AND Setup Guide for a {role}.
+
+Environment Variables Analysis:
+{analysis_data}
+
+Approved Findings:
+{findings}
+
+Part 1 - Execution Flows: For each distinct execution flow (e.g., Request lifecycle, Data processing pipeline), describe the steps.
+
+Part 2 - Setup Guide: Extract installation steps, required environment variables, run commands, and testing commands.
+"""
+

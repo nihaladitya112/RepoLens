@@ -113,13 +113,45 @@ class RepositoryService:
         duration = time.time() - start_time
         logger.info(f"Analysis completed in {duration:.2f} seconds")
 
-        # Compile statistics
-        lang_breakdown = {}
+        # Compile statistics — use tree data for accurate counts
+        # Map file extensions to language names
+        ext_to_lang = {}
         for lang in tech_stack.languages:
-            lang_breakdown[lang.name] = len(lang.evidence_files) # Approximation based on collected evidence (capped at 5 in detector)
-            # Alternatively, recount. Let's just use what we have or add it to tree builder.
-            # Actually stack_detector uses frequency but doesn't return full count. We'll leave it as is.
-            
+            # Infer extensions from evidence files
+            for f in lang.evidence_files:
+                ext = Path(f).suffix.lower()
+                if ext:
+                    ext_to_lang[ext] = lang.name
+
+        # Common extension → language fallbacks
+        _COMMON_EXT = {
+            ".py": "Python", ".js": "JavaScript", ".ts": "TypeScript",
+            ".jsx": "JavaScript", ".tsx": "TypeScript", ".java": "Java",
+            ".go": "Go", ".rs": "Rust", ".rb": "Ruby", ".php": "PHP",
+            ".cs": "C#", ".cpp": "C++", ".c": "C", ".swift": "Swift",
+            ".kt": "Kotlin", ".scala": "Scala", ".r": "R",
+            ".html": "HTML", ".css": "CSS", ".scss": "SCSS",
+        }
+        for ext, lang_name in _COMMON_EXT.items():
+            ext_to_lang.setdefault(ext, lang_name)
+
+        # Walk the actual tree to count source files accurately
+        lang_breakdown = {}
+        total_source = 0
+
+        def _count_files(node):
+            nonlocal total_source
+            if not node.is_dir:
+                ext = Path(node.name).suffix.lower()
+                if ext in ext_to_lang:
+                    lang_name = ext_to_lang[ext]
+                    lang_breakdown[lang_name] = lang_breakdown.get(lang_name, 0) + 1
+                    total_source += 1
+            for child in node.children:
+                _count_files(child)
+
+        _count_files(tree.root)
+
         # For largest dirs, just get top level from tree
         largest_dirs = {child.name: child.size for child in tree.root.children if child.is_dir}
         # Sort top 5
@@ -128,7 +160,7 @@ class RepositoryService:
         stats = RepositoryStatistics(
             total_files=tree.total_files,
             total_dirs=tree.total_dirs,
-            total_source_files=sum(len(l.evidence_files) for l in tech_stack.languages), # Approximated
+            total_source_files=total_source,
             languages_breakdown=lang_breakdown,
             largest_dirs=largest_dirs
         )

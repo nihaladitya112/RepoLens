@@ -90,10 +90,38 @@ class SimpleSetupGuide(BaseModel):
 class SetupGuideOutput(BaseModel):
     setup: SimpleSetupGuide = Field(description="Setup guide for the project")
 
+# --- Combined Output Models (reduces 6 LLM calls → 3) ---
+class OverviewAndArchitectureOutput(BaseModel):
+    """Combined extraction: Overview + Architecture in a single LLM call."""
+    description: str = Field(description="A short description of what this project does")
+    languages: List[str] = Field(description="Programming languages used")
+    frameworks: List[str] = Field(description="Frameworks used")
+    architecture_style: str = Field(description="e.g. MVC, Microservices, Monolith")
+    database: Optional[str] = Field(None, description="Database used, if any")
+    testing_framework: Optional[str] = Field(None, description="Testing framework used, if any")
+    architecture_explanation: str = Field(description="High-level architecture explanation")
+    architecture_diagram: Optional[str] = Field(None, description="Mermaid diagram string, if applicable")
+
+class NavigationOutput(BaseModel):
+    """Combined extraction: Folder Guide + Reading Order in a single LLM call."""
+    folders: List[SimpleFolderEntry] = Field(description="Key folders in the project")
+    important_files: List[SimpleFileEntry] = Field(description="Top 5 important files")
+    days: List[SimpleReadingDay] = Field(description="Day-by-day reading order")
+
+class ExecutionAndSetupOutput(BaseModel):
+    """Combined extraction: Execution Flows + Setup Guide in a single LLM call."""
+    flows: List[SimpleExecutionFlow] = Field(description="Execution flows in the application")
+    installation_steps: List[str] = Field(description="Steps to install the project")
+    environment_variables: List[str] = Field(description="Required environment variable names")
+    run_commands: List[str] = Field(description="Commands to run the project")
+    testing_commands: List[str] = Field(description="Commands to run tests")
+
+
 
 class SynthesizerAgent:
-    # Per-extraction timeout in seconds
-    EXTRACT_TIMEOUT_SECONDS = 90
+    # Per-extraction timeout in seconds (reduced from 300 — if the LLM can't
+    # finish in 2 minutes it's likely stuck on the structured output schema)
+    EXTRACT_TIMEOUT_SECONDS = 120
 
     def __init__(self, llm, settings: Settings):
         self.llm = llm
@@ -160,91 +188,74 @@ class SynthesizerAgent:
                 findings_text += f"Title: {f.title}\nDescription: {f.description}\n\n"
 
         from concurrent.futures import ThreadPoolExecutor
+        from app.agents.prompts.synthesizer_prompt import (
+            build_overview_and_architecture_prompt,
+            build_navigation_prompt,
+            build_execution_and_setup_prompt,
+        )
         
-        overview_data = None
-        arch_data = None
-        folder_data = None
-        exec_data = None
-        reading_data = None
-        setup_data = None
+        # 3 combined extractions instead of 6 separate ones
+        overview_arch_data = None
+        navigation_data = None
+        exec_setup_data = None
 
-        def extract_overview():
-            nonlocal overview_data
-            logger.info("[Synthesizer] Generating Overview...")
-            overview_prompt = build_overview_prompt(
+        def extract_overview_and_architecture():
+            nonlocal overview_arch_data
+            logger.info("[Synthesizer] Generating Overview + Architecture (combined)...")
+            prompt = build_overview_and_architecture_prompt(
                 findings=findings_text,
                 analysis_data=analysis_result.model_dump_json(include={'tech_stack', 'statistics'}),
                 role=role.value
             )
-            overview_data = self._extract(overview_prompt, OverviewOutput, "Overview")
+            overview_arch_data = self._extract(prompt, OverviewAndArchitectureOutput, "Overview+Architecture")
 
-        def extract_architecture():
-            nonlocal arch_data
-            logger.info("[Synthesizer] Generating Architecture...")
-            arch_prompt = build_architecture_prompt(findings_text, role.value)
-            arch_data = self._extract(arch_prompt, ArchitectureOutput, "Architecture")
-
-        def extract_folder_guide():
-            nonlocal folder_data
-            logger.info("[Synthesizer] Generating Folder Guide...")
-            folder_prompt = build_folder_guide_prompt(
+        def extract_navigation():
+            nonlocal navigation_data
+            logger.info("[Synthesizer] Generating Folder Guide + Reading Order (combined)...")
+            prompt = build_navigation_prompt(
                 findings=findings_text,
                 analysis_data=analysis_result.tree.model_dump_json(include={'root'}),
                 role=role.value
             )
-            folder_data = self._extract(folder_prompt, FolderGuideOutput, "Folder Guide")
+            navigation_data = self._extract(prompt, NavigationOutput, "Navigation")
             
-        def extract_execution_flows():
-            nonlocal exec_data
-            logger.info("[Synthesizer] Generating Execution Flows...")
-            exec_prompt = build_execution_flow_prompt(findings_text, role.value)
-            exec_data = self._extract(exec_prompt, ExecutionFlowsOutput, "Execution Flows")
-            
-        def extract_reading_order():
-            nonlocal reading_data
-            logger.info("[Synthesizer] Generating Reading Order...")
-            reading_prompt = build_reading_order_prompt(findings_text, role.value)
-            reading_data = self._extract(reading_prompt, ReadingOrderOutput, "Reading Order")
-            
-        def extract_setup_guide():
-            nonlocal setup_data
-            logger.info("[Synthesizer] Generating Setup Guide...")
-            setup_prompt = build_setup_guide_prompt(
+        def extract_execution_and_setup():
+            nonlocal exec_setup_data
+            logger.info("[Synthesizer] Generating Execution Flows + Setup Guide (combined)...")
+            prompt = build_execution_and_setup_prompt(
                 findings=findings_text,
                 analysis_data=analysis_result.model_dump_json(include={'env_variables'}),
                 role=role.value
             )
-            setup_data = self._extract(setup_prompt, SetupGuideOutput, "Setup Guide")
+            exec_setup_data = self._extract(prompt, ExecutionAndSetupOutput, "Execution+Setup")
 
-        logger.info(f"Synthesizer running parallel extractions...")
-        with ThreadPoolExecutor(max_workers=6) as executor:
+        logger.info(f"Synthesizer running 3 combined extractions (parallel: {self.settings.parallel_execution})...")
+        max_workers = 3 if self.settings.parallel_execution else 1
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
             futures = [
-                executor.submit(extract_overview),
-                executor.submit(extract_architecture),
-                executor.submit(extract_folder_guide),
-                executor.submit(extract_execution_flows),
-                executor.submit(extract_reading_order),
-                executor.submit(extract_setup_guide),
+                executor.submit(extract_overview_and_architecture),
+                executor.submit(extract_navigation),
+                executor.submit(extract_execution_and_setup),
             ]
             for future in futures:
                 future.result()  # Wait for all to complete
                 
-        # 1. Overview
+        # 1. Overview (from combined Overview+Architecture extraction)
         repo_overview = RepositoryOverview(
             name=analysis_result.repository_info.name,
-            description=overview_data.description if overview_data else "Failed to generate description.",
-            languages=overview_data.languages if overview_data else [],
-            frameworks=overview_data.frameworks if overview_data else [],
-            architecture_style=overview_data.architecture_style if overview_data else "Unknown",
-            database=overview_data.database if overview_data else None,
-            testing_framework=overview_data.testing_framework if overview_data else None,
+            description=overview_arch_data.description if overview_arch_data else "Failed to generate description.",
+            languages=overview_arch_data.languages if overview_arch_data else [],
+            frameworks=overview_arch_data.frameworks if overview_arch_data else [],
+            architecture_style=overview_arch_data.architecture_style if overview_arch_data else "Unknown",
+            database=overview_arch_data.database if overview_arch_data else None,
+            testing_framework=overview_arch_data.testing_framework if overview_arch_data else None,
             statistics=analysis_result.statistics.model_dump()
         )
 
-        # 3. Folders and Files
+        # 2. Folders and Files (from combined Navigation extraction)
         folder_guide = []
-        if folder_data and folder_data.folders:
-            for entry in folder_data.folders:
+        if navigation_data and navigation_data.folders:
+            for entry in navigation_data.folders:
                 folder_guide.append(FolderExplanation(
                     path=entry.path,
                     purpose=entry.purpose,
@@ -254,8 +265,8 @@ class SynthesizerAgent:
                 ))
 
         important_files = []
-        if folder_data and folder_data.important_files:
-            for entry in folder_data.important_files:
+        if navigation_data and navigation_data.important_files:
+            for entry in navigation_data.important_files:
                 important_files.append(ImportantFile(
                     rank=entry.rank,
                     file_path=entry.file_path,
@@ -265,17 +276,17 @@ class SynthesizerAgent:
                     evidence=[]
                 ))
 
-        # 4. Execution Flows
+        # 3. Execution Flows (from combined Execution+Setup extraction)
         execution_flows = []
-        if exec_data and exec_data.flows:
-            for flow in exec_data.flows:
+        if exec_setup_data and exec_setup_data.flows:
+            for flow in exec_setup_data.flows:
                 execution_flows.append(ExecutionFlow(
                     name=flow.name,
                     steps=[{"step": s.step, "detail": s.detail} for s in flow.steps],
                     evidence=[]
                 ))
 
-        # 5. API Explorer (Deterministic from AnalysisResult + Findings)
+        # 4. API Explorer (Deterministic from AnalysisResult + Findings)
         # LLM extraction for this is often lossy, so we combine deterministically
         api_guide = []
         for api in analysis_result.api_endpoints:
@@ -288,10 +299,10 @@ class SynthesizerAgent:
                 evidence=[]
             ))
 
-        # 6. Reading Order
+        # 5. Reading Order (from combined Navigation extraction)
         reading_order = []
-        if reading_data and reading_data.days:
-            for day in reading_data.days:
+        if navigation_data and navigation_data.days:
+            for day in navigation_data.days:
                 reading_order.append(ReadingOrderDay(
                     day=day.day,
                     theme=day.theme,
@@ -299,27 +310,27 @@ class SynthesizerAgent:
                     files=day.files
                 ))
 
-        # 7. Setup Guide
+        # 6. Setup Guide (from combined Execution+Setup extraction)
         setup_guide = SetupGuide(
             installation_steps=[], environment_variables=[], run_commands=[], testing_commands=[]
         )
-        if setup_data and setup_data.setup:
+        if exec_setup_data:
             setup_guide = SetupGuide(
-                installation_steps=setup_data.setup.installation_steps,
-                environment_variables=[{"name": v} for v in setup_data.setup.environment_variables],
-                run_commands=[{"command": c} for c in setup_data.setup.run_commands],
-                testing_commands=setup_data.setup.testing_commands,
+                installation_steps=exec_setup_data.installation_steps,
+                environment_variables=[{"name": v} for v in exec_setup_data.environment_variables],
+                run_commands=[{"command": c} for c in exec_setup_data.run_commands],
+                testing_commands=exec_setup_data.testing_commands,
                 evidence=[]
             )
 
-        # 8. Documentation Gaps
+        # 7. Documentation Gaps
         logger.info("[Synthesizer] Detecting documentation gaps...")
         gaps = self.gap_detector.detect(
             root_path=analysis_result.repository_info.root_path,
             analysis_result=analysis_result
         )
 
-        # 9. Confidence Indicators
+        # 8. Confidence Indicators
         conf_indicators = [
             ConfidenceIndicator(section="Overall Review", confidence=review_report.overall_confidence)
         ]
@@ -329,8 +340,8 @@ class SynthesizerAgent:
         return OnboardingGuide(
             role=role,
             repository_overview=repo_overview,
-            architecture_explanation=arch_data.explanation if arch_data else "Failed to generate.",
-            architecture_diagram=arch_data.diagram if arch_data and self.settings.enable_mermaid_diagrams else None,
+            architecture_explanation=overview_arch_data.architecture_explanation if overview_arch_data else "Failed to generate.",
+            architecture_diagram=overview_arch_data.architecture_diagram if overview_arch_data and self.settings.enable_mermaid_diagrams else None,
             folder_guide=folder_guide,
             important_files=important_files,
             execution_flows=execution_flows,
@@ -342,3 +353,4 @@ class SynthesizerAgent:
             mental_model=repo_overview.description,
             generated_at=datetime.now(timezone.utc)
         )
+

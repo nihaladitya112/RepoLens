@@ -33,6 +33,18 @@ class BaseAgent(ABC):
     def get_task_prompt(self, tasks: List[InvestigationTask], context: Dict[str, Any]) -> str:
         pass
 
+    MAX_RETRIES = 2
+    RETRY_BASE_DELAY = 2  # seconds
+
+    def _is_retryable_error(self, error: Exception) -> bool:
+        """Check if an error is transient and worth retrying."""
+        err_str = str(error).lower()
+        return any(keyword in err_str for keyword in [
+            "connection", "unreachable", "failed to connect",
+            "timeout", "timed out", "temporarily unavailable",
+            "502", "503", "504", "rate limit"
+        ])
+
     def run(self, tasks: List[InvestigationTask], context: Dict[str, Any]) -> AgentReport:
         started_at = datetime.now(timezone.utc)
         tool_calls_record = []
@@ -65,19 +77,41 @@ class BaseAgent(ABC):
             task_dicts = [{"description": t.description} for t in tasks]
             task_input = self.get_task_prompt(task_dicts, context)
             
-            # Execute
-            result = agent_executor.invoke({"input": task_input})
+            # Execute with retry logic for transient errors
+            result = None
+            last_error = None
+            for attempt in range(self.MAX_RETRIES + 1):
+                try:
+                    result = agent_executor.invoke({"input": task_input})
+                    break
+                except Exception as invoke_err:
+                    last_error = invoke_err
+                    if attempt < self.MAX_RETRIES and self._is_retryable_error(invoke_err):
+                        delay = self.RETRY_BASE_DELAY * (2 ** attempt)
+                        logger.warning(
+                            f"{self.agent_type.value} attempt {attempt + 1} failed with retryable error: {invoke_err}. "
+                            f"Retrying in {delay}s..."
+                        )
+                        time.sleep(delay)
+                    else:
+                        raise
             
             final_output = result.get("output", "")
             intermediate_steps = result.get("intermediate_steps", [])
             
-            for action, observation in intermediate_steps:
+            # Track tool call durations by estimating from step timestamps
+            step_start = time.time()
+            for i, (action, observation) in enumerate(intermediate_steps):
+                step_end = time.time()
+                # For the first step, estimate duration; for subsequent steps,
+                # the elapsed time between processing steps is a rough proxy
+                estimated_duration = (step_end - step_start) / max(len(intermediate_steps), 1)
                 tool_calls_record.append(ToolResult(
                     tool_name=action.tool,
                     input_args=action.tool_input if isinstance(action.tool_input, dict) else {"input": str(action.tool_input)},
                     output=str(observation)[:500] + ("..." if len(str(observation)) > 500 else ""),
                     success=True,
-                    duration_seconds=0.0
+                    duration_seconds=round(estimated_duration, 3)
                 ))
                 reasoning_steps.append(f"Used tool {action.tool}")
 

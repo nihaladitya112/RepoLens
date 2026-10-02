@@ -35,7 +35,7 @@ def get_repository_tree() -> str:
     tree = builder.analyse(Path(root_path))
     
     # We serialize just the top levels to avoid blowing up context window
-    def _node_to_dict(node, max_depth=3):
+    def _node_to_dict(node, max_depth=2):
         if node.depth > max_depth:
             return {"name": node.name, "is_dir": node.is_dir, "omitted": True}
         result = {
@@ -80,9 +80,9 @@ def read_file(file_path: str) -> str:
     if content is None:
         return f"Error: Could not read file '{file_path}'. It may be binary or use an unsupported encoding."
         
-    # Truncate if too long (e.g. 500 lines)
+    # Truncate if too long to avoid blowing up LLM context window
     lines = content.split('\n')
-    max_lines = 500
+    max_lines = 300
     if len(lines) > max_lines:
         content = '\n'.join(lines[:max_lines]) + f"\n... (File truncated, {len(lines) - max_lines} lines omitted)"
         

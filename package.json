@@ -1,0 +1,13 @@
+{
+  "name": "repolens-dev",
+  "version": "1.0.0",
+  "description": "RepoLens Fullstack run script",
+  "scripts": {
+    "dev:backend": "uvicorn api_server:app --reload --port 8000",
+    "dev:frontend": "cd frontend && npm run dev",
+    "dev": "npx concurrently \"npm run dev:backend\" \"npm run dev:frontend\""
+  },
+  "devDependencies": {
+    "concurrently": "^8.2.2"
+  }
+}

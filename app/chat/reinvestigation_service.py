@@ -51,11 +51,18 @@ class ReInvestigationService:
             return report
         except Exception as e:
             logger.error(f"Reinvestigation agent failed: {e}")
-            # Return empty report
+            # Return empty report with all required fields
+            from datetime import datetime, timezone
             return AgentReport(
                 agent_type=agent_type,
+                status="FAILED",
+                tasks=[],
                 findings=[],
-                tool_calls=[]
+                tool_calls=[],
+                reasoning_steps=[],
+                started_at=datetime.now(timezone.utc),
+                completed_at=datetime.now(timezone.utc),
+                error=str(e)
             )
 
     def _get_agent(self, agent_type: AgentType, repository_path: str):

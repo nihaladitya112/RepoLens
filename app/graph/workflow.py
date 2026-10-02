@@ -50,9 +50,8 @@ def build_investigation_workflow(llm: BaseChatModel, settings: Settings):
     workflow.add_edge("merge_results_node", "reviewer_node")
     
     def _should_revise(state: InvestigationState) -> str:
-        requests = state.get("revision_requests", [])
-        if requests:
-            return "revision_node"
+        # Skip revision loop — small models (7B) rarely improve on re-investigation
+        # and it adds 3-5 minutes of wasted LLM calls with marginal quality gain.
         return "synthesizer_node"
         
     workflow.add_conditional_edges(
